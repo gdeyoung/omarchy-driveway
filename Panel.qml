@@ -631,7 +631,7 @@ Panel {
             visible: true
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
-            text: "Browse the LAN (Samba, SSH, FTP, NFS, WebDAV) or paste an address. Mapped drives remount at login; credentials are stored encrypted."
+            text: "Browse the LAN (Samba, SSH, FTP, NFS, WebDAV) or paste an address. Mapped drives remount at login; logins are stored encrypted (systemd-creds) — never in plaintext."
             color: Qt.darker(root.dim, 1.2)
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption

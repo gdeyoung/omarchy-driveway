@@ -46,6 +46,20 @@ def rclone_installed():
     return shutil.which("rclone") is not None
 
 
+def rclone_conf() -> Path:
+    """The ONE rclone config Driveway reads — the file RCLONE_CONFIG names,
+    rclone's default otherwise. Every rclone call here and the installed
+    mount unit are pinned to it (marketplace #12028 finding 4: listing under
+    one config while the unit mounts another can send writes to a different
+    account than the one on screen)."""
+    return Path(os.environ.get("RCLONE_CONFIG",
+                               os.path.expanduser("~/.config/rclone/rclone.conf")))
+
+
+def _rclone(*args, timeout: float = 10):
+    return _run(["rclone", *args, "--config", str(rclone_conf())], timeout=timeout)
+
+
 def config_path():
     return Path(os.environ.get("DRIVEWAY_CONFIG",
                                os.path.expanduser("~/.config/omarchy/driveway.json")))
@@ -85,6 +99,10 @@ def install_unit():
     if not src.is_file():
         return {"changed": False, "message": "template %s not found in plugin" % src}
     body = src.read_text()
+    # Pin the unit to the config the panel reads: the template's %h default
+    # rendered to the absolute path RCLONE_CONFIG names at install time.
+    body = body.replace("Environment=RCLONE_CONFIG=%h/.config/rclone/rclone.conf",
+                        "Environment=RCLONE_CONFIG=" + str(rclone_conf()))
     if dst.is_file() and dst.read_text() == body:
         return {"changed": False, "message": "already installed"}
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -107,7 +125,7 @@ def remotes():
     """[{name, type}] or None when rclone is not installed."""
     if not rclone_installed():
         return None
-    code, out = _run(["rclone", "listremotes", "--long"])
+    code, out = _rclone("listremotes", "--long")
     if code != 0:
         return []
     found = []
@@ -188,8 +206,7 @@ def about(name, force=False, now=None):
         ttl = ABOUT_TTL if not entry.get("error") else 60.0
         if now - entry.get("ts", 0) < ttl:
             return entry
-    code, out = _run(["rclone", "about", name + ":", "--json"],
-                     timeout=ABOUT_TIMEOUT)
+    code, out = _rclone("about", name + ":", "--json", timeout=ABOUT_TIMEOUT)
     entry = {"ts": now, "error": None, "used": 0, "total": 0}
     if code != 0:
         entry["error"] = (out or "rclone about failed").strip().splitlines()[-1][:200]
@@ -454,7 +471,8 @@ def reconnect(name):
              timeout=30)
     from .ptyrun import run_expect
     out, code = run_expect(
-        ["rclone", "config", "reconnect", name + ":"],
+        ["rclone", "config", "reconnect", name + ":",
+         "--config", str(rclone_conf())],
         expects=[], timeout=300.0,
         done_pattern=r"(Success|Already|Failed|error|not found)")
     txt = out.decode("utf-8", "replace")

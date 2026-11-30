@@ -458,6 +458,7 @@ Item {
                  function(result) {
       netMounting = false
       if (!result.ok) netError = result.error || "mount failed"
+      else if (result.save_error) netError = result.save_error
       if (onDone) onDone(result)
       if (result.ok) run(["xdg-open", result.mounted_path || ""])
     }, true, 120000)

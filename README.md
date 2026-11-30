@@ -29,7 +29,10 @@ One bar icon opens a tabbed panel:
   `smb:// sftp:// ftp:// nfs:// dav://` address, with optional credentials.
   Mapped drives remount at login (`driveway-netmap.service`); credentials are
   stored encrypted (`systemd-creds --user`, 0600) and only ever cross a pipe,
-  never argv. Guest mounts need no credentials.
+  never argv. There is no plaintext fallback: if encryption is unavailable the
+  drive still mounts, but the login is not saved (the panel says so). A login
+  is never carried over to a different server — changing the server clears it.
+  Guest mounts need no credentials.
 
 ## Requirements
 
@@ -74,7 +77,7 @@ Every external command, for the security reviewer:
 | `lsblk`, `findmnt`, `udevadm monitor` | block/volume enumeration + live events |
 | `udisksctl mount/unmount/lock/unlock/power-off/loop-delete` | local disk actions (no root) |
 | `fusermount3 -u [-z]`, `gio mount -u` | FUSE / gvfs unmounts |
-| `rclone listremotes --long` | read remotes (never writes rclone config) |
+| `rclone listremotes --long --config <rclone.conf>` | read remotes (never writes rclone config; refuses a password-encrypted one) |
 | `systemctl --user show/start/stop/daemon-reload` | `driveway-cloud@.service` lifecycle |
 | HTTP POST on a private unix socket | rclone rc `vfs/stats` (upload activity) |
 | `xdg-open`, `foot --working-directory` | open in file manager / terminal |
@@ -120,6 +123,25 @@ python3 tests/test_driveway.py     # backend smoke tests
 
 Source: `~/work/omarchy-driveway` → installed hot-reload clone at
 `~/.config/omarchy/plugins/gdeyoung.driveway`.
+
+## Changes
+
+### 0.4.3 — security review fixes (marketplace #12028)
+
+- **Encrypted rclone configs are refused, not corrupted.** Adding a remote to a
+  password-encrypted `rclone.conf` used to append the new secret as plaintext
+  after the encrypted blob and break rclone's parsing of the file. Driveway now
+  refuses with the way out (`rclone config`).
+- **No plaintext fallback for network logins.** When `systemd-creds --user` is
+  unavailable, a login used to be written to a 0600 plaintext file while the
+  panel still said "stored encrypted". Driveway now mounts the drive but does
+  not save the login, and says so. Maps saved by 0.4.2 or earlier keep working.
+- **A login never outlives its server.** Changing the server in the map wizard
+  (browse or manual) clears the user and password fields; the manual Mount
+  button names the server it will send them to.
+- **One rclone config.** Listing, quota, reconnect and the installed mount unit
+  all read the config `RCLONE_CONFIG` names (rclone's default otherwise). They
+  could previously disagree, mounting a different account than the one listed.
 
 ## Credits
 

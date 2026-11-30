@@ -35,6 +35,34 @@ def fake_run(responses):
     return _fake
 
 
+class TestMountedRcloneKeying(unittest.TestCase):
+    """findmnt reports `name:` as the source for every backend the Add wizard
+    offers; an alias/union remote reports its backing PATH (no colon). A mount
+    Driveway itself started lives at <mountRoot>/<name>, so that one is keyed
+    by its directory — otherwise the row sits at "starting" forever (#v0.4.4).
+    """
+
+    ROOT = "/home/gdeyoung/Cloud"
+
+    def _mounted(self, filesystems):
+        with mock.patch.object(cloud.lister, "findmnt", lambda types: filesystems), \
+             mock.patch.object(cloud, "load_config", lambda: {"mountRoot": self.ROOT}):
+            return cloud.mounted_rclone()
+
+    def test_colon_source_is_keyed_by_remote_name(self):
+        fs = [{"source": "gdrive:", "target": self.ROOT + "/gdrive", "fstype": "fuse.rclone"}]
+        self.assertEqual(self._mounted(fs), {"gdrive": self.ROOT + "/gdrive"})
+
+    def test_path_source_under_mount_root_is_keyed_by_its_directory(self):
+        fs = [{"source": "/srv/backing/path", "target": self.ROOT + "/dvtest",
+               "fstype": "fuse.rclone"}]
+        self.assertEqual(self._mounted(fs), {"dvtest": self.ROOT + "/dvtest"})
+
+    def test_path_source_elsewhere_is_not_guessed(self):
+        fs = [{"source": "/srv/data", "target": "/mnt/data", "fstype": "fuse.rclone"}]
+        self.assertEqual(self._mounted(fs), {})
+
+
 class TestAbout(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -137,13 +137,24 @@ def remotes():
 
 
 def mounted_rclone():
-    """{remote name: mountpoint} for every fuse.rclone mount."""
+    """{remote name: mountpoint} for every fuse.rclone mount.
+
+    Every backend the Add wizard offers mounts as `<name>:` and is keyed by
+    that source. An alias/union remote reports its backing PATH as the source
+    (no colon); a mount Driveway itself started lives at <mountRoot>/<name>,
+    so that one is keyed by its directory instead of sitting at "starting"
+    forever. A path-sourced mount elsewhere is nobody's remote — skipped.
+    """
     mounted = {}
+    root = load_config()["mountRoot"].rstrip("/")
     for fs in lister.findmnt("fuse.rclone"):
         source = fs.get("source") or ""
-        remote = source.split(":", 1)[0]
+        target = fs.get("target") or ""
+        remote = source.split(":", 1)[0] if ":" in source else ""
+        if not remote and target.startswith(root + "/"):
+            remote = target.rstrip("/").rsplit("/", 1)[1]
         if remote:
-            mounted[remote] = fs.get("target") or ""
+            mounted[remote] = target
     return mounted
 
 

@@ -151,13 +151,18 @@ function netGlyph(scheme) {
 
 function barState(drives, cloudDrives, cloudOk, fullPct) {
   var state = { urgent: false, dim: true, badge: 0 }
+  var clouds = cloudDrives || []
+  // A mounted rclone mount is listed twice — as a drive (kind "cloud", name
+  // "<remote>:") and in the cloud list — so the cloud loop counts it once.
+  var cloudListed = {}
+  for (var j = 0; j < clouds.length; j++) cloudListed[clouds[j].name] = true
   var list = drives || []
   for (var i = 0; i < list.length; i++) {
     var d = list[i]
-    if (d.mounted) { state.dim = false; state.badge++ }
+    var countedAsCloud = d.kind === "cloud" && cloudListed[String(d.name).replace(/:$/, "")]
+    if (d.mounted && !countedAsCloud) { state.dim = false; state.badge++ }
     if (d.mounted && d.size > 0 && d.pct >= fullPct) state.urgent = true
   }
-  var clouds = cloudDrives || []
   for (var j = 0; j < clouds.length; j++) {
     if (clouds[j].state === "mounted" || clouds[j].state === "external") { state.dim = false; state.badge++ }
     if (cloudUrgent(clouds[j].state)) state.urgent = true

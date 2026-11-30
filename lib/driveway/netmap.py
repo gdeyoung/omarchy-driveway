@@ -31,7 +31,6 @@ CONFIG_DIR = Path(os.environ.get("DRIVEWAY_CONFIG_DIR",
                                  Path.home() / ".config/driveway"))
 MAPS_FILE = CONFIG_DIR / "maps.json"
 CREDS_DIR = CONFIG_DIR / "creds"
-CREDS_FALLBACK_PLAINTEXT = CONFIG_DIR / "creds-plaintext-warning"
 # The GTK bookmarks file is the one list every file manager on the box reads (flea's NETWORK
 # section, Nautilus' sidebar); a map that does not land here stays invisible outside driveway.
 BOOKMARKS_FILE = Path(os.environ.get("DRIVEWAY_BOOKMARKS",
@@ -187,31 +186,39 @@ def _parse_shares(out: bytes, authfile: str | None) -> list[dict]:
 # ---------------------------------------------------------------- creds
 
 def _cred_write(cred_id: str, data: str) -> str:
-    """Store credential encrypted; returns 'encrypted'|'plain'."""
+    """Store a credential encrypted with `systemd-creds --user`; returns
+    'encrypted'.
+
+    Fails closed — there is no plaintext fallback (marketplace #12028 finding
+    2). When encryption is unavailable the caller mounts WITHOUT saving the
+    login rather than leave a password in a file the UI calls encrypted.
+    """
     CREDS_DIR.mkdir(parents=True, exist_ok=True)
-    # try systemd-creds user encryption
+    enc = CREDS_DIR / f"{cred_id}.cred"
+    fd, tmp = tempfile.mkstemp(prefix="dw.cred.")
     try:
-        enc = CREDS_DIR / f"{cred_id}.cred"
-        with tempfile.NamedTemporaryFile("w", prefix="dw.cred.", delete=False) as tf:
-            tf.write(data)
-            tf.flush()
-            os.chmod(tf.name, 0o600)
-            tmp = tf.name
-        r = subprocess.run(["systemd-creds", "encrypt", "--user", tmp,
-                            str(enc)], capture_output=True, timeout=10)
-        os.unlink(tmp)
-        if r.returncode == 0:
-            os.chmod(enc, 0o600)
-            return "encrypted"
-    except (OSError, subprocess.SubprocessError):
-        pass
-    # fallback plaintext 0600
-    plain = CREDS_DIR / f"{cred_id}.txt"
-    plain.write_text(data)
-    os.chmod(plain, 0o600)
-    CREDS_FALLBACK_PLAINTEXT.write_text(
-        "Some credentials stored plaintext 0600 (systemd-creds --user unavailable).\n")
-    return "plain"
+        with os.fdopen(fd, "w") as fh:
+            fh.write(data)
+        os.chmod(tmp, 0o600)
+        r = subprocess.run(["systemd-creds", "encrypt", "--user", tmp, str(enc)],
+                           capture_output=True, timeout=10)
+        if r.returncode != 0 or not enc.exists():
+            enc.unlink(missing_ok=True)
+            raise CredsError(
+                "could not encrypt the login (systemd-creds --user failed) — "
+                "the drive was mounted but the login was not saved; mount "
+                "without saving credentials or fix systemd --user")
+        os.chmod(enc, 0o600)
+        return "encrypted"
+    except (OSError, subprocess.SubprocessError) as exc:
+        enc.unlink(missing_ok=True)
+        raise CredsError(
+            f"could not encrypt the login ({exc}) — the drive was mounted but "
+            "the login was not saved") from exc
+    finally:
+        # the plaintext never outlives the attempt, whatever happened
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def _cred_read(cred_id: str) -> str:
@@ -224,6 +231,8 @@ def _cred_read(cred_id: str) -> str:
         raise CredsError(f"decrypt failed for {cred_id}")
     plain = CREDS_DIR / f"{cred_id}.txt"
     if plain.exists():
+        # written by <= 0.4.2's plaintext fallback; still honoured so existing
+        # maps remount, gone for good once the map is forgotten
         return plain.read_text()
     raise CredsError(f"no stored credential for {cred_id}")
 

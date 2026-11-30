@@ -127,12 +127,17 @@ def cmd_netmap(args):
                            password=spec.get("password"),
                            port=spec.get("port"), path=spec.get("path"))
         if res.get("ok") and spec.get("save", True):
-            entry = netmap.save_map(
-                spec.get("scheme", "smb"), spec.get("server"),
-                share=spec.get("share"), user=spec.get("user"),
-                domain=spec.get("domain"), password=spec.get("password"),
-                port=spec.get("port"), path=spec.get("path"))
-            res["map"] = entry
+            try:
+                entry = netmap.save_map(
+                    spec.get("scheme", "smb"), spec.get("server"),
+                    share=spec.get("share"), user=spec.get("user"),
+                    domain=spec.get("domain"), password=spec.get("password"),
+                    port=spec.get("port"), path=spec.get("path"))
+                res["map"] = entry
+            except netmap.CredsError as e:
+                # The mount itself succeeded; only saving the login failed
+                # (encryption unavailable — never falls back to plaintext).
+                res["save_error"] = str(e)
         print(json.dumps(res))
     elif args.netmap_cmd == "unmount":
         print(json.dumps(netmap.unmount(args.target)))

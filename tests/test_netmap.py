@@ -28,7 +28,6 @@ def sandbox_env(tmp: Path) -> dict:
     netmap.CONFIG_DIR = tmp / "dw"
     netmap.MAPS_FILE = netmap.CONFIG_DIR / "maps.json"
     netmap.CREDS_DIR = netmap.CONFIG_DIR / "creds"
-    netmap.CREDS_FALLBACK_PLAINTEXT = netmap.CONFIG_DIR / "creds-plaintext-warning"
     netmap.BOOKMARKS_FILE = tmp / "bookmarks"
     wizard.RCLONE_CONF = tmp / "rclone.conf"
     return env
@@ -165,13 +164,48 @@ class TestMaps(unittest.TestCase):
         # credential exists in some form, readable back
         cred = json.loads(netmap._cred_read(entry["cred"]))
         self.assertEqual(cred["password"], "hunter2")
-        self.assertIn(entry["cred_how"], ("encrypted", "plain"))
+        self.assertEqual(entry["cred_how"], "encrypted")
+        self.assertEqual(netmap._cred_path(entry["cred"]).suffix, ".cred")
         self.assertTrue(netmap.forget_map(entry["id"]))
         self.assertEqual(netmap.list_maps(), [])
         self.assertNotIn("smb://nas.local/media",
                          netmap.BOOKMARKS_FILE.read_text())  # bookmark gone with the map
         with self.assertRaises(netmap.CredsError):
             netmap._cred_read(entry["cred"])  # forgotten along with the map
+
+    @staticmethod
+    def _no_systemd_creds(*_a, **_k):
+        raise OSError("systemd-creds: not found")
+
+    def test_cred_write_fails_closed_without_systemd_creds(self):
+        # marketplace #12028 finding 2: no silent plaintext fallback, ever
+        tmpdir = Path(tempfile.gettempdir())
+        before = set(tmpdir.glob("dw.cred.*"))
+        with mock.patch.object(netmap.subprocess, "run", self._no_systemd_creds):
+            with self.assertRaises(netmap.CredsError) as cm:
+                netmap._cred_write("deadbeef0000", '{"password": "hunter2"}')
+        self.assertIn("encrypt", str(cm.exception))
+        self.assertEqual(list(netmap.CREDS_DIR.iterdir()), [])
+        # the temp file that held the plaintext secret must not outlive the attempt
+        self.assertEqual(set(tmpdir.glob("dw.cred.*")) - before, set())
+
+    def test_save_map_never_persists_plaintext(self):
+        with mock.patch.object(netmap.subprocess, "run", self._no_systemd_creds):
+            with self.assertRaises(netmap.CredsError):
+                netmap.save_map("smb", "nas.local", "media", user="alice",
+                                password="hunter2")
+        self.assertEqual(netmap.list_maps(), [])        # nothing half-saved
+        self.assertFalse(netmap.BOOKMARKS_FILE.exists())
+        # a credential-less map has nothing to encrypt and still saves
+        entry = netmap.save_map("nfs", "nas.local", "export")
+        self.assertIsNone(entry["cred"])
+        self.assertEqual(len(netmap.list_maps()), 1)
+
+    def test_legacy_plaintext_cred_still_readable(self):
+        # maps saved by <= 0.4.2 under the old fallback keep working until forgotten
+        netmap.CREDS_DIR.mkdir(parents=True, exist_ok=True)
+        (netmap.CREDS_DIR / "abc123.txt").write_text('{"password": "old"}')
+        self.assertEqual(json.loads(netmap._cred_read("abc123"))["password"], "old")
 
     def test_gvfs_mounts_parse(self):
         gv = self.tmp / "gvfs"
@@ -229,6 +263,62 @@ class TestWizard(unittest.TestCase):
     def test_bad_name_rejected(self):
         with self.assertRaises(wizard.WizardError):
             wizard.add_remote("bad name!", "gdrive", token="{}")
+
+    def test_encrypted_config_is_refused_untouched(self):
+        # marketplace #12028 finding 1: rclone's own config encryption is one
+        # blob under this header — appending a plaintext section would leak the
+        # new secret outside the encrypted block AND break rclone's parsing.
+        wizard.RCLONE_CONF.parent.mkdir(parents=True, exist_ok=True)
+        wizard.RCLONE_CONF.write_text("RCLONE_ENCRYPT_V0:\nAAECAwQFBgc=\n")
+        before = wizard.RCLONE_CONF.read_bytes()
+        with self.assertRaises(wizard.WizardError) as cm:
+            wizard.add_remote("gdrive", "gdrive", token='{"access_token":"X"}')
+        self.assertIn("password-encrypted", str(cm.exception))
+        with self.assertRaises(wizard.WizardError):
+            wizard.remove_remote("gdrive")
+        self.assertEqual(wizard.RCLONE_CONF.read_bytes(), before)
+
+    def test_plain_config_still_writable(self):
+        with mock.patch.object(wizard, "obscure", lambda p: "OBF:" + p):
+            wizard.add_remote("nas", "nextcloud", url="https://nc.example",
+                              user="greg", password="pw")
+        self.assertEqual(wizard._section_names(wizard._conf_read()), {"nas"})
+
+
+class TestNetMapWizardSource(unittest.TestCase):
+    """marketplace #12028 finding 3: a login typed for one server must never
+    be sent to another. Source contract — the wizard has no JS model to test."""
+
+    qml = (ROOT / "NetMapWizard.qml").read_text()
+
+    @classmethod
+    def _body(cls, start):
+        body = cls.qml[cls.qml.index(start):]
+        return body[:body.index("\n  }")]
+
+    def test_open_clears_every_credential_field(self):
+        body = self._body("function open()")
+        for field in ("userField", "passField", "domainField",
+                      "manualUser", "manualPass"):
+            self.assertRegex(body, rf'{field}\.text\s*=\s*""')
+
+    def test_browse_server_change_clears_credentials(self):
+        for fn in ("function pickServer(", "function openCredsFor("):
+            body = self._body(fn)
+            for field in ("userField", "passField"):
+                self.assertRegex(body, rf'{field}\.text\s*=\s*""')
+
+    def test_manual_server_edit_clears_credentials(self):
+        server = self.qml[self.qml.index("id: manualServer"):]
+        server = server[:server.index("id: manualShare")]
+        self.assertIn("onTextEdited", server)
+        self.assertRegex(server, r'manualUser\.text\s*=\s*""')
+        self.assertRegex(server, r'manualPass\.text\s*=\s*""')
+
+    def test_manual_mount_button_names_the_target(self):
+        label = self.qml[self.qml.index("id: mmapLabel"):]
+        label = label[:label.index("color:")]
+        self.assertIn("manualServer.text", label)
 
 
 if __name__ == "__main__":

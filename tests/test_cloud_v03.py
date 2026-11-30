@@ -315,5 +315,60 @@ class TestAuthorizePipes(unittest.TestCase):
             self._auth(p)
 
 
+class TestConfigPinned(unittest.TestCase):
+    """marketplace #12028 finding 4: listing, quota, reconnect and the mount
+    unit must all read ONE rclone config — the one RCLONE_CONFIG names."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp(prefix="dwconf."))
+        sandbox(tmp)
+        self.decoy = tmp / "decoy.conf"
+        self.units = tmp / "units"
+        self.env = mock.patch.dict(os.environ, {
+            "RCLONE_CONFIG": str(self.decoy),
+            "DRIVEWAY_UNIT_DIR": str(self.units)})
+        self.env.start()
+        self.calls = []
+        patcher = mock.patch.object(
+            cloud, "_run", lambda cmd, timeout=10: (self.calls.append(list(cmd)),
+                                                    (0, ""))[1])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.env.stop)
+
+    def _rclone_calls(self):
+        return [c for c in self.calls if c and c[0] == "rclone"]
+
+    def test_every_rclone_call_carries_the_config(self):
+        with mock.patch.object(cloud, "rclone_installed", lambda: True):
+            cloud.remotes()
+        with mock.patch.object(cloud, "_about_load", lambda: {}), \
+             mock.patch.object(cloud, "_about_save", lambda c: None):
+            cloud.about("gdrive", force=True)
+        pty_calls = []
+        with mock.patch("driveway.ptyrun.run_expect",
+                        lambda cmd, **k: (pty_calls.append(list(cmd)),
+                                          (b"Success", 0))[1]):
+            cloud.reconnect("gdrive")   # interactive: runs under the pty runner
+        cmds = self._rclone_calls() + pty_calls
+        self.assertEqual(len(cmds), 3)
+        for cmd in cmds:
+            self.assertEqual(cmd[cmd.index("--config") + 1], str(self.decoy))
+
+    def test_unit_pins_the_same_config(self):
+        self.assertTrue(cloud.install_unit()["changed"])
+        body = (cloud.unit_dir() / cloud.UNIT_NAME).read_text()
+        self.assertIn("Environment=RCLONE_CONFIG=%s\n" % self.decoy, body)
+        self.assertNotIn("%h/.config/rclone", body)
+        # re-install is a no-op once the rendered unit matches
+        self.assertFalse(cloud.install_unit()["changed"])
+
+    def test_default_config_when_env_unset(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RCLONE_CONFIG", None)
+            self.assertEqual(cloud.rclone_conf(),
+                             Path.home() / ".config/rclone/rclone.conf")
+
+
 if __name__ == "__main__":
     unittest.main()

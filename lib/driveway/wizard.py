@@ -19,7 +19,7 @@ from pathlib import Path
 from .ptyrun import PtyError, run_capture, run_expect
 
 __all__ = ["PROVIDERS", "providers", "authorize_oauth", "obscure",
-           "add_remote", "remove_remote", "WizardError"]
+           "add_remote", "remove_remote", "WizardError", "ENCRYPTED_HEADER"]
 
 RCLONE_CONF = Path(os.environ.get("RCLONE_CONFIG",
                                   Path.home() / ".config/rclone/rclone.conf"))
@@ -158,6 +158,22 @@ def _section_names(conf: str) -> set[str]:
     return {m.group(1) for m in re.finditer(r"^\[([^\]]+)\]\s*$", conf, re.M)}
 
 
+# rclone's own config encryption ("rclone config encryption") stores the whole
+# file as one opaque blob under this header.
+ENCRYPTED_HEADER = "RCLONE_ENCRYPT_V0:"
+
+
+def _assert_plain_conf(conf: str) -> None:
+    """Refuse to touch a password-encrypted rclone.conf.
+
+    Appending a plaintext section after the blob would write the new secret
+    outside the encrypted block AND leave a file rclone can no longer parse
+    (marketplace #12028 finding 1). Fail closed with the way out."""
+    if conf.lstrip().startswith(ENCRYPTED_HEADER):
+        raise WizardError("rclone.conf is password-encrypted — add the remote "
+                          "with `rclone config` instead")
+
+
 def _append_section(name: str, fields: list[tuple[str, str]]) -> None:
     RCLONE_CONF.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -165,6 +181,7 @@ def _append_section(name: str, fields: list[tuple[str, str]]) -> None:
     except OSError:
         pass
     conf = _conf_read()
+    _assert_plain_conf(conf)
     if name in _section_names(conf):
         raise WizardError(f"remote '{name}' already exists in rclone.conf")
     block = f"\n[{name}]\n" + "".join(f"{k} = {v}\n" for k, v in fields)
@@ -237,6 +254,7 @@ def remove_remote(name: str) -> dict:
     subprocess.run(["systemctl", "--user", "stop", f"driveway-cloud@{name}.service"],
                    capture_output=True, timeout=15)
     conf = _conf_read()
+    _assert_plain_conf(conf)
     if name not in _section_names(conf):
         return {"ok": False, "error": f"no remote named '{name}'"}
     conf = re.sub(rf"\n?\[{re.escape(name)}\]\n.*?(?=\n\[|\Z)", "\n",

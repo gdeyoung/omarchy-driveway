@@ -35,6 +35,9 @@ Rectangle {
   function open() {
     mode = "browse"; browseStep = "servers"; pendingServer = ""; pendingShare = ""
     wiz.manualSchemeIndex = 0
+    // A login typed in an earlier visit belongs to that visit's server.
+    userField.text = ""; domainField.text = ""; passField.text = ""
+    manualUser.text = ""; manualPass.text = ""
     if (service && service.netServers.length === 0) service.netDiscover()
   }
 
@@ -42,6 +45,8 @@ Rectangle {
     pendingServer = server
     pendingScheme = scheme
     browseStep = "shares"
+    // the next server is a different machine: never carry a login over to it
+    userField.text = ""; passField.text = ""
     service.netBrowseShares(server, "", "", "")
   }
 
@@ -50,6 +55,7 @@ Rectangle {
     pendingServer = server
     pendingScheme = "smb"
     browseStep = "creds"
+    userField.text = ""; passField.text = ""
   }
 
   function pickShare(share) {
@@ -345,6 +351,8 @@ Rectangle {
         id: manualServer
         width: parent.width
         placeholderText: "Server (e.g. nas.local or 192.168.1.50)"
+        // editing the target invalidates the login typed for the old one
+        onTextEdited: { manualUser.text = ""; manualPass.text = "" }
         color: wiz.foreground
         font.family: wiz.fontFamily
         font.pixelSize: Style.font.body
@@ -405,7 +413,10 @@ Rectangle {
         Text {
           id: mmapLabel
           anchors.centerIn: parent
-          text: wiz.service.netMounting ? "Mounting…" : "Mount this drive"
+          // names the target so the login's destination is on screen before the click
+          text: wiz.service.netMounting ? "Mounting…"
+                : manualServer.text.trim() !== "" ? "Mount from " + manualServer.text.trim()
+                : "Mount this drive"
           color: wiz.foreground
           font.family: wiz.fontFamily
           font.pixelSize: Style.font.body

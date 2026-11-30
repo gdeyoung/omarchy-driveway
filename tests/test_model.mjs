@@ -70,6 +70,35 @@ test("barState: worst health wins", () => {
   assert.equal(s.urgent, false)
 })
 
+test("barState counts a mounted cloud remote once", () => {
+  // `driveway list` returns a mounted rclone mount as a drive (kind cloud,
+  // name "<remote>:") AND the cloud list has it mounted — one badge each
+  // used to add up to two for the same mount.
+  const drives = [
+    { mounted: true, size: 100, pct: 9 },                                   // system disk
+    { mounted: true, kind: "cloud", name: "dvtest:", size: 100, pct: 9 }
+  ]
+  const clouds = [{ name: "dvtest", state: "mounted" }]
+  const s = Model.barState(drives, clouds, true, 90)
+  assert.equal(s.badge, 2)
+  assert.equal(s.dim, false)
+})
+
+test("barState still counts an rclone mount the cloud list does not know", () => {
+  // mounted by hand for a remote the config lacks: only the drive row exists
+  const drives = [
+    { mounted: true, size: 100, pct: 9 },
+    { mounted: true, kind: "cloud", name: "orphan:", size: 100, pct: 9 }
+  ]
+  assert.equal(Model.barState(drives, [], true, 90).badge, 2)
+})
+
+test("barState: a nearly full cloud mount is still urgent", () => {
+  const drives = [{ mounted: true, kind: "cloud", name: "dvtest:", size: 100, pct: 95 }]
+  const clouds = [{ name: "dvtest", state: "mounted" }]
+  assert.equal(Model.barState(drives, clouds, true, 90).urgent, true)
+})
+
 test("sameDrives identity", () => {
   const a = [{ key: "x", pct: 10, mounted: true, pending: -1 }]
   const b = [{ key: "x", pct: 10, mounted: true, pending: -1 }]

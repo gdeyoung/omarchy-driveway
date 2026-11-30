@@ -126,6 +126,18 @@ Source: `~/work/omarchy-driveway` → installed hot-reload clone at
 
 ## Changes
 
+### 0.4.4 — bar badge and mount detection
+
+- **A mounted cloud drive counts once on the bar.** A mounted rclone mount is
+  listed both as a drive and in the cloud list, so the bar badge showed 3 for
+  the system disk plus one cloud drive. The cloud loop now owns that count; a
+  mount the cloud list does not know (made by hand for a remote the config
+  lacks) still counts as a drive.
+- **An `alias` remote leaves "starting".** Driveway matched mounts by the
+  kernel's source field, split on `:` — fine for every provider the Add wizard
+  offers, but an alias/union remote reports its backing path instead. A mount
+  Driveway started under its mount root is now keyed by that directory.
+
 ### 0.4.3 — security review fixes (marketplace #12028)
 
 - **Encrypted rclone configs are refused, not corrupted.** Adding a remote to a
